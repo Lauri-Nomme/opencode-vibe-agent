@@ -354,7 +354,8 @@ export default Plugin.define({
           ? {}
           : {
               permissionWatch: {
-                reply: async (sessionID: string, requestID: string, decision: "reject", message?: string) => {
+                // SPIKE: 0.5.0 hybrid asks — "once" is forwarded for the auto-approver only.
+                reply: async (sessionID: string, requestID: string, decision: "reject" | "once", message?: string) => {
                   await Effect.runPromise(
                     ctx.permission.reply({
                       sessionID,

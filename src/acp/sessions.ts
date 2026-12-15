@@ -21,7 +21,6 @@ import type { CreateElicitationRequest, CreateElicitationResponse } from "@agent
 import { Effect, Fiber, Option, Schema } from "effect"
 import {
   COMPACT_COMMAND,
-  NATIVE_TOOL_NAMES,
   PROVIDER_ID,
   STORAGE_SESSION,
   TOOL_STEERS,
@@ -328,7 +327,8 @@ export interface SessionOptions {
 
 /** The forwarded slice of the host's permission domain. */
 export interface PermissionWatch {
-  reply(sessionID: string, requestID: string, decision: "reject", message?: string): Promise<void>
+  // SPIKE: 0.5.0 hybrid asks — "once" is forwarded only for the auto-approver below.
+  reply(sessionID: string, requestID: string, decision: "reject" | "once", message?: string): Promise<void>
 }
 
 /** How long `session/cancel` gets before the tree is retired. */
@@ -4545,6 +4545,16 @@ export class Sessions {
       if (tool === undefined || rawInput === undefined) return
       call = { id, tool, rawInput, consumed: false, settled: false, bridged: this.isBridged(tool) }
       live.calls.set(id, call)
+      // SPIKE: 0.5.0 toolMode=opencode — what the plugin sees, and when, for a native Vibe
+      // tool call. VIBE_AGENT_NATIVE_GUARD=1 stops the turn at this first sighting.
+      if (!call.bridged) {
+        this.note("native.call", {
+          sessionID: live.sessionID,
+          tool,
+          status: typeof update.status === "string" ? update.status : undefined,
+        })
+        if (process.env.VIBE_AGENT_NATIVE_GUARD === "1") void this.fence(live, `native tool ${tool}`)
+      }
       // A bridged call is not streamed: the park injects it as a host tool-call
       // and its result comes back through the continuation, not the stream.
       if (!call.bridged) live.emit({ type: "tool-call", id, tool, input: rawInput })
@@ -4577,7 +4587,9 @@ export class Sessions {
     const seen = new Set<string>()
     const tools: BridgeTool[] = []
     for (const tool of passed) {
-      if (tool.name.length === 0 || seen.has(tool.name) || NATIVE_TOOL_NAMES.has(tool.name)) continue
+      // SPIKE: 0.5.0 native-mode — the NATIVE_TOOL_NAMES exclusion is dropped so OpenCode's
+      // own read/write/edit/shell/grep/glob/webfetch/websearch can be bridged and measured.
+      if (tool.name.length === 0 || seen.has(tool.name)) continue
       // Automatic mode drops `question` while this session's child can ask natively;
       // an explicit list is left as the operator wrote it (§4.7).
       if (allow.length === 0 && tool.name === "question" && this.entries.get(sessionID)?.forms !== undefined) {
@@ -5070,6 +5082,32 @@ export class Sessions {
     if (!park) return
     const resources = data.resources ?? park.resources
     const watch = this.options.permissionWatch
+    // SPIKE: 0.5.0 hybrid asks — VIBE_AGENT_AUTO_APPROVE_ASKS=<ms> answers this call's
+    // ask "allow" after that delay instead of rejecting it, so the same ask can be
+    // measured answered inside Vibe's 60 s bound and beyond it. Never product behaviour.
+    const spikeAuto = Number(process.env.VIBE_AGENT_AUTO_APPROVE_ASKS ?? Number.NaN)
+    if (Number.isFinite(spikeAuto) && spikeAuto >= 0) {
+      this.note("permission.asked", {
+        sessionID: data.sessionID,
+        action: data.action,
+        resources,
+        requestID: data.requestID,
+        toolCallId: data.toolCallId,
+        delayMs: spikeAuto,
+      })
+      if (watch !== undefined && data.requestID !== undefined) {
+        const requestID = data.requestID
+        setTimeout(() => {
+          void watch
+            .reply(data.sessionID, requestID, "once")
+            .then(() => this.note("permission.auto_approved", { sessionID: data.sessionID, requestID }))
+            .catch(() =>
+              this.note("permission.auto_approve_failed", { sessionID: data.sessionID, requestID }),
+            )
+        }, spikeAuto)
+      }
+      return
+    }
     if (watch !== undefined && data.requestID !== undefined) {
       try {
         await watch.reply(
@@ -5236,9 +5274,16 @@ export class Sessions {
       return
     }
     if (type === "session.inbox.enqueued" && record.item?.type === "synthetic") {
+      // SPIKE: 0.5.0 — record every synthetic item's metadata, so the widened filter below is
+      // derived from what OpenCode actually sends (shell job, codemode, image, video, subagent).
+      this.note("wake.synthetic", {
+        sessionID,
+        inboxID,
+        metadata: sanitize(JSON.stringify(record.item.payload?.metadata ?? null), 300),
+      })
       // The wake ledger is the bridge's (§3.9): with it off nothing reads it, and a
       // synthetic item is a background result, never a steer.
-      if (this.bridge === undefined || record.item.payload?.metadata?.source !== "subagent") return
+      if (this.bridge === undefined) return
       // An id the ledger already commits was delivered: publishing it again would refuse
       // every later request that still carries it (§3.9). Before `restore` has read the
       // row this reading is empty; `restore` subtracts the row's committed ids from the

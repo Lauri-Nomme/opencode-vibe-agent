@@ -13,7 +13,11 @@
 //     --prompt-file <file.md> --out <dir> [--port 4790] [--deadline-ms 600000] \
 //     [--work <dir>] [--instructions <file>] [--agent-instructions <text>] \
 //     [--host-tools off|auto|<name,name>] [--pass-env <NAME>] [--vibe-home <dir>] \
-//     [--claude-config-dir <dir>]
+//     [--claude-config-dir <dir>] [--linger-ms <ms>]
+//
+// SPIKE: 0.5.0 native-mode — `--linger-ms` keeps streaming for that long after the parent
+// turn ends, so a background result delivered as a new turn while the session is idle is
+// captured instead of being cut off with the server.
 //
 // `hostTools` is deliberately not set in the generated config: the automatic list this
 // release ships is the thing under test. `--host-tools off` writes `[]` for the run that
@@ -166,6 +170,8 @@ function parseArgs(argv) {
       case "--permission": args.permission = next(); break
       case "--vibe-home": args.vibeHome = next(); break
       case "--claude-config-dir": args.claudeConfigDir = next(); break
+      // SPIKE: 0.5.0 native-mode — linger after the turn ends (see the usage header).
+      case "--linger-ms": args.lingerMs = Number(next()); break
       default: throw new Error(`unknown flag: ${flag}`)
     }
   }
@@ -431,12 +437,23 @@ async function main() {
     // (ARCHITECTURE §4.6), which would measure the policy instead of the scenario.
     ...(args.permission === "default"
       ? {}
-      : {
-          permissions: [
-            { action: "subagent", resource: "general", effect: "allow" },
-            { action: "skill", resource: "*", effect: "allow" },
-          ],
-        }),
+      : args.permission === "ask"
+        // SPIKE: 0.5.0 hybrid asks — OpenCode asks for shell and edit, so an ask on a
+        // bridged call can be observed and answered (or left) inside the live run.
+        ? {
+            permissions: [
+              { action: "subagent", resource: "general", effect: "allow" },
+              { action: "skill", resource: "*", effect: "allow" },
+              { action: "shell", resource: "*", effect: "ask" },
+              { action: "edit", resource: "*", effect: "ask" },
+            ],
+          }
+        : {
+            permissions: [
+              { action: "subagent", resource: "general", effect: "allow" },
+              { action: "skill", resource: "*", effect: "allow" },
+            ],
+          }),
   })
 
   // OpenCode's own credential store, read once from the operator's home: the run's
@@ -609,6 +626,8 @@ async function main() {
     const transcript = path.join(runDir, "transcript.jsonl")
     fs.writeFileSync(transcript, "")
     let idle = 0
+    // SPIKE: 0.5.0 native-mode — when the first turn ended, for `--linger-ms`.
+    let endedAt = 0
     let serveRead = 0
     let tapRead = 0
     let reposts = 0
@@ -731,12 +750,15 @@ async function main() {
       }
       if (answered && turnEnded && !busy) {
         idle += 1
-        if (idle >= 3) {
+        // SPIKE: 0.5.0 native-mode — linger so a wake delivered while idle is not cut off.
+        if (endedAt === 0) endedAt = Date.now()
+        if (idle >= 3 && Date.now() - endedAt >= (args.lingerMs ?? 0)) {
           stopReason = "the parent turn ended"
           break
         }
       } else {
         idle = 0
+        if (busy) endedAt = 0
       }
       // Sustained staleness, not a wall-clock cap: a model doing real work keeps producing
       // messages or notes, and a run that produces neither for four minutes is not going to
