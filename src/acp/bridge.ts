@@ -296,15 +296,25 @@ export class Bridge {
    * argv, so every park that arrives over the spawned bridge binds to the
    * session that opened it — never to a "newest" one. The endpoint name is
    * random per generation and in argv as well, so a reloaded plugin always gets
-   * a fresh spawn instead of a cached descriptor; the token is not in argv but
-   * in the entry's environment, where a process listing cannot read it.
+   * a fresh spawn instead of a cached descriptor. A fresh `--open` nonce is in
+   * argv too, because Vibe's descriptor cache keys on argv: a `session/load`
+   * after this generation's child was retired would otherwise reuse the
+   * descriptors cached on `session/new` without spawning the bridge, so the
+   * new child would never say hello. The nonce carries no secret; the token is
+   * not in argv but in the entry's environment, where a process listing cannot
+   * read it.
    */
   servers(sessionID: string): McpServerEntry[] {
     return [
       {
         name: BRIDGE_SERVER,
         command: this.options.binary,
-        args: [this.options.script, `--socket=${this.path}`, `--session=${sessionID}`],
+        args: [
+          this.options.script,
+          `--socket=${this.path}`,
+          `--session=${sessionID}`,
+          `--open=${randomBytes(8).toString("hex")}`,
+        ],
         env: [{ name: BRIDGE_TOKEN_ENV, value: this.tokenFor(sessionID) }],
       },
     ]

@@ -126,3 +126,30 @@ describe("the bridge token", () => {
     }
   })
 })
+
+describe("the bridge descriptor", () => {
+  test("every open gets a fresh argv so Vibe's descriptor cache cannot skip the spawn", async () => {
+    const { bridge, stop } = await started()
+    try {
+      const first = bridge.servers("session-a")[0]!
+      const second = bridge.servers("session-a")[0]!
+      expect(first.args).not.toEqual(second.args)
+      const open = (entry: McpServerEntry) =>
+        entry.args.filter((arg) => arg.startsWith("--open=")).map((arg) => arg.slice("--open=".length))
+      const firstOpen = open(first)
+      const secondOpen = open(second)
+      expect(firstOpen).toHaveLength(1)
+      expect(secondOpen).toHaveLength(1)
+      expect(firstOpen[0]).not.toBe(secondOpen[0])
+      // The socket, session and token stay the session's own: only the fresh
+      // descriptor nonce changes, so the reopened bridge still binds to it.
+      expect(first.args).toContain(`--socket=${bridge.path}`)
+      expect(second.args).toContain(`--socket=${bridge.path}`)
+      expect(first.args).toContain("--session=session-a")
+      expect(second.args).toContain("--session=session-a")
+      expect(tokenOf(first)).toBe(tokenOf(second))
+    } finally {
+      await stop()
+    }
+  })
+})

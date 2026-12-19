@@ -1131,7 +1131,10 @@ together, and a probe or removal that fails costs the sweep and never the activa
 
 That name is random for each generation and carries no
 secret, because a pipe name is listable; the name is in the bridge's argv, so a descriptor cached from an older
-generation never attaches a stale process. A listener that cannot bind is not a failed activation: it is a
+generation never attaches a stale process. A fresh `--open` nonce is in argv on every `session/new` and
+`session/load` too: Vibe's descriptor cache keys on argv and does not spawn a cached stdio server, so a reopen after
+this generation's child was retired would otherwise reuse the cached descriptors and the new child would never say
+hello. A listener that cannot bind is not a failed activation: it is a
 `hostTools.disabled` line naming the endpoint and the platform's error, the bridge is closed, no session declares the
 server, and the provider keeps serving ordinary requests (§2.4). What one session actually received is written once per
 Vibe session as an `info` notice — `tools.bridged <sessionID> <names>`, `(none)` when it advertises nothing — because

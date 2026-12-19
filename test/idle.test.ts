@@ -301,6 +301,33 @@ describe("the turn after a retirement", () => {
     await h.dispose()
   })
 
+  test("reopens with a fresh bridge descriptor so Vibe does not reuse the cached tools", async () => {
+    const h = harness(
+      { turns: [[{ text: "one" }], [{ text: "two" }]] },
+      { toolMode: "opencode", hostTools: [], idleTimeoutMs: 200 },
+    )
+    await h.ready()
+    const second = await afterRetirement(h)
+    expect(second.error).toBeUndefined()
+    const recv = h.entries("recv")
+    const first = recv.find((entry) => entry.method === "session/new")
+    const reopened = recv.find((entry) => entry.method === "session/load")
+    expect(reopened?.sessionId).toBe(first?.sessionId)
+    type Server = { args?: string[]; env?: Array<{ name: string; value: string }> }
+    const before = (first?.mcpServers as Server[] | undefined)?.[0]
+    const after = (reopened?.mcpServers as Server[] | undefined)?.[0]
+    expect(before?.args).toBeDefined()
+    expect(after?.args).toBeDefined()
+    expect(after?.args).not.toEqual(before?.args)
+    // The fresh descriptor is still this session's bridge: the same socket and token.
+    const flag = (args: string[] | undefined, name: string) =>
+      args?.filter((arg) => arg.startsWith(name)).map((arg) => arg.slice(name.length))
+    expect(flag(after?.args, "--socket=")).toEqual(flag(before?.args, "--socket="))
+    expect(flag(after?.args, "--session=")).toEqual([SESSION])
+    expect(after?.env).toEqual(before?.env)
+    await h.dispose()
+  })
+
   test("a reopen that fails is seeded afresh with one warning, never refused", async () => {
     const h = harness(
       { load: { error: "session not found" }, turns: [[{ text: "one" }], [{ text: "two" }]] },
