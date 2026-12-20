@@ -370,12 +370,23 @@ export function transcript(
   sources?: InstructionSources,
   note?: string,
   skillTool?: string,
+  noteWithoutSystem?: boolean,
 ): Rendered {
   const blocks: SeedBlock[] = []
   const users: string[] = []
   const userImages: Array<ReadonlyArray<ImageBlock>> = []
   const userDropped: Array<ReadonlyArray<ImageDrop>> = []
   const keys: string[] = []
+  // A seed whose request carries no system message would otherwise carry no note either, and
+  // the note is the only place a session is told how a call reaches a host tool. Measured
+  // 2026-12-20: two subagent sessions seeded bare (101 and 157 input tokens, no block) answered
+  // with a table of tool denials that never happened, and one called Vibe's own `self.sleep`
+  // and lost its turn to the stray guard. The block leads the seed when it is the only one.
+  const bare = note
+  if (noteWithoutSystem === true && bare !== undefined && !prompt.some((message) => message.role === "system")) {
+    const body = skillTool === undefined ? bare : skillCatalogue(bare, skillTool)
+    blocks.push({ text: systemBlockText(body) })
+  }
   for (const message of prompt) {
     if (message.role === "system") {
       const content = message.content
