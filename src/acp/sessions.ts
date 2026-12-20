@@ -2974,6 +2974,9 @@ export class Sessions {
           sources(entry.trust),
           this.seedNote(sessionID),
           this.skillTool(sessionID),
+          // Only this mode denies the session its own tools, so only it owes a bare request the
+          // note that says how a call reaches one (§4.6).
+          this.mode === "opencode",
         ).seed,
       catchUp,
       foreign: carried,
