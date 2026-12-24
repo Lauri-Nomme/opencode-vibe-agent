@@ -171,10 +171,11 @@ function systemBlockText(body: string): string {
 }
 
 /**
- * The block a request with no system message renders when the mode owes the note anyway
- * (§3.2, §4.6). `skillTool` names the bridged loader the note's own wording points at.
+ * The note-only `<opencode-system>` block a seed or send renders when its request has no
+ * system content of its own to forward (§3.2, §4.6). `skillTool` names the bridged loader
+ * the note's own wording points at.
  */
-function noteBlock(note: string, skillTool: string | undefined): string {
+export function noteBlock(note: string, skillTool: string | undefined): string {
   return systemBlockText(skillTool === undefined ? note : skillCatalogue(note, skillTool))
 }
 
@@ -186,9 +187,10 @@ function noteBlock(note: string, skillTool: string | undefined): string {
  * so one sentence can announce it and the note opens it once. `skillTool` names the loader the
  * way a seed's block does, so a re-sent catalogue cannot point at a tool this mode denies.
  * `noteWithoutSystem` lets a request carrying no system message still render its note-only
- * block, which is how `"opencode"` mode tracks the block its bare seed opened with. Absent when
- * the request carries no system message and does not owe that block, or when Vibe already holds
- * everything the system messages said.
+ * block, which is how `"opencode"` mode tracks the block its bare seed opened with. A system
+ * message that forwards nothing renders that same note-only block when a note is given, as the
+ * seed does. Absent when the request carries no system message and does not owe that block, or
+ * when system messages forwarded nothing and there is no note to render.
  */
 export function systemBlock(
   prompt: LanguageModelV3Prompt,
@@ -205,10 +207,12 @@ export function systemBlock(
     const body = systemBody(message.content, sources, undefined, undefined)
     if (body !== undefined) forwarded.push(body)
   }
-  if (systems === 0 && noteWithoutSystem === true && note !== undefined) return noteBlock(note, skillTool)
-  if (forwarded.length === 0) return undefined
+  if (systems === 0) {
+    return noteWithoutSystem === true && note !== undefined ? noteBlock(note, skillTool) : undefined
+  }
+  if (forwarded.length === 0) return note === undefined ? undefined : noteBlock(note, skillTool)
   const text = forwarded.join("\n")
-  const body = note === undefined || text.length === 0 ? text : `${note}\n${text}`
+  const body = note === undefined ? text : text.length === 0 ? note : `${note}\n${text}`
   return systemBlockText(skillTool === undefined ? body : skillCatalogue(body, skillTool))
 }
 
@@ -395,14 +399,10 @@ export function transcript(
   const userImages: Array<ReadonlyArray<ImageBlock>> = []
   const userDropped: Array<ReadonlyArray<ImageDrop>> = []
   const keys: string[] = []
-  // A seed whose request carries no system message would otherwise carry no note either, and
-  // the note is the only place a session is told how a call reaches a host tool. Measured
-  // 2026-12-20: two subagent sessions seeded bare (101 and 157 input tokens, no block) answered
-  // with a table of tool denials that never happened, and one called Vibe's own `self.sleep`
-  // and lost its turn to the stray guard. The block leads the seed when it is the only one.
-  const bare = note
-  if (noteWithoutSystem === true && bare !== undefined && !prompt.some((message) => message.role === "system")) {
-    blocks.push({ text: noteBlock(bare, skillTool) })
+  // A seed whose request carries no system message still needs the note when its mode owes
+  // it; the block leads the seed when it is the only one.
+  if (noteWithoutSystem === true && note !== undefined && !prompt.some((message) => message.role === "system")) {
+    blocks.push({ text: noteBlock(note, skillTool) })
   }
   for (const message of prompt) {
     if (message.role === "system") {

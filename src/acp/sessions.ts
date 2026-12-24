@@ -79,6 +79,7 @@ import {
   decodedBytes,
   followUp,
   isCheckpoint,
+  noteBlock,
   renderBranchHistory,
   renderRequestUser,
   renderUser,
@@ -644,6 +645,7 @@ interface Live {
   system?: {
     readonly hash: string
     readonly at: number
+    readonly noteOnly: boolean
     readonly resent?: { readonly reason: "changed" | "compacted"; readonly replaces: boolean }
   }
   /** The snapshot immediately before `usage`, so the final call's prompt is a delta. */
@@ -841,6 +843,12 @@ interface Entry {
    * nothing about replacing what it cannot prove the session holds.
    */
   system?: string
+  /**
+   * Whether `system` is the note-only block a seed or a re-send carried. A note-only block
+   * never replaces one that carried OpenCode's instructions, so a bare request leaves this,
+   * `system` and `systemSentAt` alone (§3.2).
+   */
+  systemNoteOnly?: boolean
   /**
    * How many times Vibe was seen to compact this session (§3.3): the hook's `/compact`, the
    * mirror's, and Vibe's own checkpoint each count. A block sent before one may be gone with
@@ -2197,22 +2205,32 @@ export class Sessions {
     const sent = promptText(plan, carried)
     const note = this.seedNote(entry.sessionID)
     const sources = instructionSources(this.options.launcher.env, entry.cwd, entry.trust)
+    const skillTool = this.skillTool(entry.sessionID)
     // The same loader the seed's block names, so a re-sent catalogue points at the tool the
     // session can call (§4.6). A bare opencode-mode request's note is the one block it renders,
     // so the seed records it and a later turn re-sends it when it changed or was compacted away.
-    const block = systemBlock(prompt, sources, note, this.skillTool(entry.sessionID), this.mode === "opencode")
+    const block = systemBlock(prompt, sources, note, skillTool, this.mode === "opencode")
     if (block === undefined) return sent
     const hash = textHash(block)
+    const noteOnly = block === noteBlock(note, skillTool)
     const at = entry.compactions ?? 0
     const stale = at > (entry.systemSentAt ?? 0)
     if (plan.seedSession) {
       // The seed carried the block itself, so the session holds this one from now on.
-      live.system = { hash, at }
+      live.system = { hash, at, noteOnly }
       return sent
     }
     if (command !== undefined || sent.length === 0) return sent
+    // A note-only block never replaces one that carried OpenCode's instructions: a bare request
+    // while a full block is tracked sends none and leaves the tracked hash and count alone.
+    if (noteOnly && entry.system !== undefined && entry.systemNoteOnly !== true) return sent
     if (!stale && entry.system === hash) return sent
-    live.system = { hash, at, resent: { reason: stale ? "compacted" : "changed", replaces: entry.system !== undefined } }
+    live.system = {
+      hash,
+      at,
+      noteOnly,
+      resent: { reason: stale ? "compacted" : "changed", replaces: entry.system !== undefined },
+    }
     return `${replacingBlock(block)}\n\n${sent}`
   }
 
@@ -3839,6 +3857,7 @@ export class Sessions {
       if (taken && live.system !== undefined) {
         entry.system = live.system.hash
         entry.systemSentAt = live.system.at
+        entry.systemNoteOnly = live.system.noteOnly
         if (live.system.resent !== undefined) {
           this.note("system.resent", { sessionID: entry.sessionID, ...live.system.resent })
         }
