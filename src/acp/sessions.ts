@@ -2198,8 +2198,9 @@ export class Sessions {
     const note = this.seedNote(entry.sessionID)
     const sources = instructionSources(this.options.launcher.env, entry.cwd, entry.trust)
     // The same loader the seed's block names, so a re-sent catalogue points at the tool the
-    // session can call (§4.6).
-    const block = systemBlock(prompt, sources, note, this.skillTool(entry.sessionID))
+    // session can call (§4.6). A bare opencode-mode request's note is the one block it renders,
+    // so the seed records it and a later turn re-sends it when it changed or was compacted away.
+    const block = systemBlock(prompt, sources, note, this.skillTool(entry.sessionID), this.mode === "opencode")
     if (block === undefined) return sent
     const hash = textHash(block)
     const at = entry.compactions ?? 0

@@ -7,7 +7,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import type { LanguageModelV3FunctionTool, LanguageModelV3Prompt } from "@ai-sdk/provider"
-import { STORAGE_SESSION } from "../src/config.ts"
+import { STORAGE_SESSION, VIBE_IDENTITY } from "../src/config.ts"
 import { SYSTEM_REPLACES } from "../src/model/prompt.ts"
 import { compactionAnswer } from "../src/plugin.ts"
 import { conversation, harness, toolCalls, toolResults, userPrompt, type Harness } from "./lib/harness.ts"
@@ -43,6 +43,19 @@ async function driveTurns(h: Harness, count: number, system = SYSTEM, from = 1):
 function expectNoResend(h: Harness): void {
   expect(h.prompts()[2]).toBe("<user>\nthree\n</user>")
   expect(h.events.some((entry) => entry.event === "system.resent")).toBe(false)
+}
+
+/** The prompts after a completed compaction: the block returns once, then only the user message. */
+function expectCompactedResend(h: Harness, blockText: string): void {
+  const sent = h.prompts()
+  expect(sent[2]!.startsWith(REOPENED)).toBe(true)
+  expect(sent[2]).toContain(blockText)
+  expect(sent[2]!.endsWith("<user>\nthree\n</user>")).toBe(true)
+  expect(sent[3]).toBe("<user>\nfour\n</user>")
+  // Once: the completion is the count, and the start beside it is not a second one.
+  expect(h.events.filter((entry) => entry.event === "system.resent")).toMatchObject([
+    { data: { reason: "compacted", replaces: true } },
+  ])
 }
 
 /** What each `system.resent` note said, in order: the reason and whether a block was replaced. */
@@ -292,15 +305,7 @@ describe("the system block after a Vibe compaction", () => {
       expect(toolCalls(parts)).toEqual([])
       expect(toolResults(parts)).toEqual([])
       await driveTurns(h, 4, SYSTEM, 3)
-      const sent = h.prompts()
-      expect(sent[2]!.startsWith(REOPENED)).toBe(true)
-      expect(sent[2]).toContain(SYSTEM)
-      expect(sent[2]!.endsWith("<user>\nthree\n</user>")).toBe(true)
-      expect(sent[3]).toBe("<user>\nfour\n</user>")
-      // Once: the completion is the count, and the start beside it is not a second one.
-      expect(h.events.filter((entry) => entry.event === "system.resent")).toMatchObject([
-        { data: { reason: "compacted", replaces: true } },
-      ])
+      expectCompactedResend(h, SYSTEM)
       await h.dispose()
     },
   )
@@ -408,4 +413,78 @@ test("a first prompt with no system message still carries none", async () => {
   await h.drive({ prompt: conversation("one", "two") })
   expect(h.prompts()[1]).toBe("<user>\ntwo\n</user>")
   await h.dispose()
+})
+
+describe("a session whose requests carry no system message", () => {
+  /** Four scripted turns for a session that never sends a system message. */
+  function bare(): Harness {
+    return harness(
+      { turns: [[{ text: "a" }], [{ text: "b" }], [{ text: "c" }], [{ text: "d" }]] },
+      { hostTools: [], toolMode: "opencode" },
+    )
+  }
+
+  test("in opencode mode the seed carries the note, and an ordinary later turn repeats nothing", async () => {
+    const h = bare()
+    await h.ready()
+    await h.drive({ prompt: userPrompt("one") })
+    await h.drive({ prompt: conversation("one", "two") })
+    const sent = h.prompts()
+    // The seed's leading block is the note, since the request carried no system message.
+    expect(sent[0]!.startsWith(`<opencode-transcript>\n<opencode-system>\n${VIBE_IDENTITY}\n`)).toBe(true)
+    // The seed recorded that block, so the next ordinary turn carries only its user message.
+    expect(sent[1]).toBe("<user>\ntwo\n</user>")
+    expect(h.events.some((entry) => entry.event === "system.resent")).toBe(false)
+    await h.dispose()
+  })
+
+  test("in vibe mode the seed still carries no system block", async () => {
+    const h = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "vibe" })
+    await h.ready()
+    await h.drive({ prompt: userPrompt("one") })
+    const seed = h.prompts()[0]!
+    expect(seed).not.toContain("<opencode-system>")
+    expect(seed).not.toContain(VIBE_IDENTITY)
+    await h.dispose()
+  })
+
+  test("a completed compaction re-sends the note once", async () => {
+    const h = harness(
+      {
+        turns: [
+          [{ text: "a" }],
+          [
+            { checkpoint: { id: "cp-1" } },
+            { checkpoint: { id: "cp-1", status: "completed", rawOutput: { summaryLength: 40 } } },
+            { text: "b" },
+          ],
+          [{ text: "c" }],
+          [{ text: "d" }],
+        ],
+      },
+      { hostTools: [], toolMode: "opencode" },
+    )
+    await h.ready()
+    await h.drive({ prompt: userPrompt("one") })
+    await h.drive({ prompt: conversation("one", "two") })
+    await h.drive({ prompt: conversation("one", "two", "three") })
+    await h.drive({ prompt: conversation("one", "two", "three", "four") })
+    expectCompactedResend(h, VIBE_IDENTITY)
+    await h.dispose()
+  })
+
+  test("a changed tool list sends the changed note once", async () => {
+    const h = bare()
+    await h.ready()
+    await h.drive({ prompt: userPrompt("one"), tools: [tool("read")] })
+    await h.drive({ prompt: conversation("one", "two"), tools: [tool("shell")] })
+    await h.drive({ prompt: conversation("one", "two", "three"), tools: [tool("shell")] })
+    const sent = h.prompts()
+    expect(sent[1]!.startsWith(REOPENED)).toBe(true)
+    expect(sent[1]).toContain("`tools.mcp_opencode_host.shell`")
+    expect(sent[1]).not.toContain("`tools.mcp_opencode_host.read`")
+    expect(sent[1]!.endsWith("<user>\ntwo\n</user>")).toBe(true)
+    expect(sent[2]).toBe("<user>\nthree\n</user>")
+    await h.dispose()
+  })
 })
