@@ -24,6 +24,18 @@ function request(system: string, ...texts: string[]): LanguageModelV3Prompt {
   return [{ role: "system", content: system }, ...conversation(...texts)]
 }
 
+/**
+ * A request whose system message carries OpenCode's text parts, a shape the provider's prompt
+ * type does not model for the system role but `RequestContent` accepts.
+ */
+function partsRequest(parts: readonly string[], ...texts: string[]): LanguageModelV3Prompt {
+  const content: unknown = parts.map((text) => ({ type: "text", text }))
+  // SAFETY: OpenCode may send system content as text parts; `RequestContent` reads both shapes,
+  // so the provider type's string-only system role is narrower than the request this sends.
+  const system = { role: "system", content } as LanguageModelV3Prompt[number]
+  return [system, ...conversation(...texts)]
+}
+
 /** A request carrying two system messages, as a host with two instruction layers sends one. */
 function layered(first: string, second: string, ...texts: string[]): LanguageModelV3Prompt {
   return [
@@ -434,7 +446,7 @@ describe("the system block after a Vibe compaction", () => {
   })
 })
 
-test("a first prompt with no system message still carries none", async () => {
+test("in vibe mode a first prompt with no system message still carries none", async () => {
   const h = scripted()
   await h.drive({ prompt: userPrompt("one") })
   await h.drive({ prompt: conversation("one", "two") })
@@ -485,8 +497,10 @@ describe("a session whose requests carry no system message", () => {
     await h.drive({ prompt: request("", "one", "two") })
     const sent = h.prompts()
     expect(sent[0]).not.toContain("<opencode-system>")
-    // A bare seed tracked nothing, so the empty system message has nothing to replace.
-    expect(sent[1]!.startsWith(REOPENED)).toBe(true)
+    // A bare seed tracked nothing, so the empty system message is sent plain, not as a replacing
+    // block.
+    expect(sent[1]!.startsWith("<opencode-system>\n")).toBe(true)
+    expect(sent[1]).not.toContain(SYSTEM_REPLACES)
     expect(sent[1]).toContain(VIBE_IDENTITY)
     expect(resent(h)).toEqual([{ reason: "changed", replaces: false }])
     await h.dispose()
@@ -559,20 +573,79 @@ describe("a system message that renders only the note", () => {
     await h.dispose()
   })
 
-  test("a bare request never replaces a tracked full block", async () => {
+  /** A three-turn opencode session whose bridge listener is bound. */
+  async function threeTurns(): Promise<Harness> {
     const h = harness(
       { turns: [[{ text: "a" }], [{ text: "b" }], [{ text: "c" }]] },
       { hostTools: [], toolMode: "opencode" },
     )
     await h.ready()
-    await driveFullBareFull(h)
+    return h
+  }
+
+  /** Neither of the two later turns carried a block, and no re-send was logged. */
+  function expectUntouched(h: Harness): void {
     const sent = h.prompts()
-    expect(sent[0]).toContain(VIBE_IDENTITY)
-    expect(sent[0]).toContain(SYSTEM)
-    // The bare request carries no replacing block, and leaves the tracked block unchanged.
     expect(sent[1]).toBe("<user>\ntwo\n</user>")
     expect(sent[2]).toBe("<user>\nthree\n</user>")
     expect(h.events.some((entry) => entry.event === "system.resent")).toBe(false)
+  }
+
+  test("a bare request never replaces a tracked full block", async () => {
+    const h = await threeTurns()
+    await driveFullBareFull(h)
+    expect(h.prompts()[0]).toContain(VIBE_IDENTITY)
+    expect(h.prompts()[0]).toContain(SYSTEM)
+    // The bare request carries no replacing block, and leaves the tracked block unchanged.
+    expectUntouched(h)
     await h.dispose()
+  })
+
+  const emptyBodyCases: ReadonlyArray<readonly [string, (...texts: string[]) => LanguageModelV3Prompt]> = [
+    [
+      "two empty system messages",
+      (...texts: string[]): LanguageModelV3Prompt => [
+        { role: "system", content: "" },
+        { role: "system", content: "" },
+        ...conversation(...texts),
+      ],
+    ],
+    [
+      "one system message with two empty text parts",
+      (...texts: string[]): LanguageModelV3Prompt => partsRequest(["", ""], ...texts),
+    ],
+  ]
+
+  test.each(emptyBodyCases)("%s send no block while a full block is tracked", async (_name, build) => {
+    const h = await threeTurns()
+    await h.drive({ prompt: request(SYSTEM, "one") })
+    await h.drive({ prompt: build("one", "two") })
+    // The full block is still tracked, so the next matching request sends none either.
+    await h.drive({ prompt: request(SYSTEM, "one", "two", "three") })
+    expect(h.prompts()[0]).toContain(SYSTEM)
+    expectUntouched(h)
+    await h.dispose()
+  })
+
+  test("a plugin restart sends a note-only block without claiming to replace the earlier one", async () => {
+    const first = harness({ turns: [[{ text: "a" }]] }, { hostTools: [], toolMode: "opencode" })
+    await first.ready()
+    await first.drive({ prompt: request(SYSTEM, "one") })
+    await first.dispose()
+
+    const restarted = harness(
+      { turns: [[{ text: "b" }]] },
+      { hostTools: [], toolMode: "opencode", storage: first.storage },
+    )
+    await restarted.ready()
+    await restarted.drive({ prompt: conversation("one", "two") })
+    const sent = restarted.prompts()
+    expect(sent).toHaveLength(1)
+    // Nothing is tracked in memory, and the Vibe session may still hold the full block.
+    expect(sent[0]!.startsWith("<opencode-system>\n")).toBe(true)
+    expect(sent[0]).toContain(VIBE_IDENTITY)
+    expect(sent[0]).not.toContain(SYSTEM_REPLACES)
+    expect(sent[0]!.endsWith("<user>\ntwo\n</user>")).toBe(true)
+    await restarted.dispose()
   })
 })

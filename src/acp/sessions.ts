@@ -2187,9 +2187,11 @@ export class Sessions {
    * role and instructions on every request, so a block that changed since the last one was sent
    * goes out now (§3.2), and one a compaction may have dropped goes out once more (§3.3). Only
    * a change re-sends, and the sentence that says the new block replaces the earlier one is
-   * written only when the session did receive one. A seed carries its own block; a command
-   * prompt cannot, because it has to open with its command; and a prompt that delivers no user
-   * message is refused below — those leave the re-send to the next prompt that can carry it.
+   * written only when the session did receive one; a note-only block with nothing tracked in
+   * memory goes out plain, because the session may still hold a full block. A seed carries its
+   * own block; a command prompt cannot, because it has to open with its command; and a prompt
+   * that delivers no user message is refused below — those leave the re-send to the next prompt
+   * that can carry it.
    * No lineage key moves for any of it: a key is the user render alone (§3.4). The block and the
    * note it owes are recorded on the turn, never here, so a prompt Vibe does not take sends both
    * again.
@@ -2225,13 +2227,16 @@ export class Sessions {
     // while a full block is tracked sends none and leaves the tracked hash and count alone.
     if (noteOnly && entry.system !== undefined && entry.systemNoteOnly !== true) return sent
     if (!stale && entry.system === hash) return sent
+    const known = entry.system !== undefined
     live.system = {
       hash,
       at,
       noteOnly,
-      resent: { reason: stale ? "compacted" : "changed", replaces: entry.system !== undefined },
+      resent: { reason: stale ? "compacted" : "changed", replaces: known },
     }
-    return `${replacingBlock(block)}\n\n${sent}`
+    // A note-only block with nothing tracked (a restart or fork child) goes out plain: the
+    // Vibe session may still hold a full block, so the note must not claim to replace it.
+    return `${noteOnly && !known ? block : replacingBlock(block)}\n\n${sent}`
   }
 
   /**

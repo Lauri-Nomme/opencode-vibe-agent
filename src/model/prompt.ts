@@ -142,11 +142,17 @@ function block(role: string, lines: ReadonlyArray<string>): string {
   return [`<${role}>`, ...lines, `</${role}>`].join("\n")
 }
 
+/** True when a body holds nothing but the newlines that join empty text parts. */
+function blank(text: string): boolean {
+  return /^[\r\n]*$/.test(text)
+}
+
 /**
  * The body of one system message's block: the plugin's note, then what OpenCode forwarded
  * minus the instruction files Vibe reads itself, with the skill catalogue pointed at the loader
  * this session can call (`skillTool`). Absent when the strip left nothing, which is what tells a
- * seed that Vibe already holds everything the message said (§3.2).
+ * seed that Vibe already holds everything the message said (§3.2). A body that is empty or only
+ * the newlines joining empty text parts forwards nothing, so a note alone is the block.
  */
 function systemBody(
   content: RequestContent,
@@ -155,7 +161,8 @@ function systemBody(
   skillTool: string | undefined,
 ): string | undefined {
   const text = typeof content === "string" ? content : textOf(content).join("\n")
-  const forwarded = sources === undefined ? text : stripLoadedInstructions(text, sources)
+  const stripped = sources === undefined ? text : stripLoadedInstructions(text, sources)
+  const forwarded = blank(stripped) ? "" : stripped
   const body = note === undefined ? forwarded : forwarded.length === 0 ? note : `${note}\n${forwarded}`
   const named = skillTool === undefined ? body : skillCatalogue(body, skillTool)
   // Everything Vibe already holds: there is nothing left to say. A system message that was
@@ -187,10 +194,10 @@ export function noteBlock(note: string, skillTool: string | undefined): string {
  * so one sentence can announce it and the note opens it once. `skillTool` names the loader the
  * way a seed's block does, so a re-sent catalogue cannot point at a tool this mode denies.
  * `noteWithoutSystem` lets a request carrying no system message still render its note-only
- * block, which is how `"opencode"` mode tracks the block its bare seed opened with. A system
- * message that forwards nothing renders that same note-only block when a note is given, as the
- * seed does. Absent when the request carries no system message and does not owe that block, or
- * when system messages forwarded nothing and there is no note to render.
+ * block, which is how `"opencode"` mode tracks the block its bare seed opened with. A request
+ * whose system messages all forward nothing renders that same note-only block when a note is
+ * given, as the seed does. Absent when the request carries no system message and does not owe
+ * that block, or when system messages forwarded nothing and there is no note to render.
  */
 export function systemBlock(
   prompt: LanguageModelV3Prompt,
@@ -205,14 +212,14 @@ export function systemBlock(
     if (message.role !== "system") continue
     systems += 1
     const body = systemBody(message.content, sources, undefined, undefined)
-    if (body !== undefined) forwarded.push(body)
+    if (body !== undefined && !blank(body)) forwarded.push(body)
   }
   if (systems === 0) {
     return noteWithoutSystem === true && note !== undefined ? noteBlock(note, skillTool) : undefined
   }
   if (forwarded.length === 0) return note === undefined ? undefined : noteBlock(note, skillTool)
   const text = forwarded.join("\n")
-  const body = note === undefined ? text : text.length === 0 ? note : `${note}\n${text}`
+  const body = note === undefined ? text : `${note}\n${text}`
   return systemBlockText(skillTool === undefined ? body : skillCatalogue(body, skillTool))
 }
 
